@@ -171,8 +171,8 @@ final class ChatMentionPanel: UIView {
     let ns = text as NSString
     guard selection.length == 0, selection.location > 0, selection.location <= ns.length else { return nil }
     let prefix = ns.substring(to: selection.location)
-    guard let token = prefix.range(of: "(?:^|\\s)(?:[@$][^\\s@$]*|/[^\\s/]*)$", options: .regularExpression),
-          let at = prefix[token].firstIndex(where: { "@$/".contains($0) }) else { return nil }
+    guard let token = prefix.range(of: "(?:^|\\s)(?:[@$￥¥][^\\s@$￥¥]*|[/、][^\\s/、]*)$", options: .regularExpression),
+          let at = prefix[token].firstIndex(where: { "@$￥¥/、".contains($0) }) else { return nil }
     if prefix[at] == "/" {
       let suffix = ns.substring(from: selection.location)
       let tail = suffix.prefix(while: { !$0.isWhitespace })
@@ -182,16 +182,17 @@ final class ChatMentionPanel: UIView {
   }
 
   /// Resolves the active trigger token and its category scope at `selection`:
-  /// `/` owning the whole prompt offers prompt shortcuts and agent commands (`"cmd"`),
-  /// while an inline `/` (after preceding text or with trailing text) offers only prompt shortcuts (`"shortcut"`).
+  /// `/` or `、` owning the whole prompt offers prompt shortcuts and agent commands (`"cmd"`),
+  /// while an inline `/` or `、` (after preceding text or with trailing text) offers only prompt shortcuts (`"shortcut"`).
+  /// `$`, `￥`, and `¥` open skills (`"skill"`).
   static func activeTrigger(text: String, selection: NSRange) -> ActiveTrigger? {
     guard let range = activeRange(text: text, selection: selection) else { return nil }
     let ns = text as NSString
     let trigger = ns.substring(with: NSRange(location: range.location, length: 1))
     var query = ns.substring(with: NSRange(location: range.location + 1, length: range.length - 1))
     var scoped: String?
-    if trigger == "$" { scoped = "skill" }
-    if trigger == "/" {
+    if ["$", "￥", "¥"].contains(trigger) { scoped = "skill" }
+    if trigger == "/" || trigger == "、" {
       let wholePrompt = range.location == 0 && NSMaxRange(range) == ns.length
       scoped = wholePrompt ? "cmd" : "shortcut"
     }

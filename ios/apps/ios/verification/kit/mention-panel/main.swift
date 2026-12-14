@@ -80,6 +80,37 @@ precondition(
     == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 4, length: 4), trigger: "/", query: "rev", scoped: "shortcut"),
   "CJK text before and after inline slash must preserve UTF-16 NSRange"
 )
+// Chinese IME aliases aligned with Web: `、` for commands/shortcuts, `￥` and `¥` for skills.
+precondition(
+  ChatMentionPanel.activeTrigger(text: "、", selection: NSRange(location: 1, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 0, length: 1), trigger: "、", query: "", scoped: "cmd"),
+  "Whole-prompt Chinese ideographic comma must scope to commands + shortcuts"
+)
+precondition(
+  ChatMentionPanel.activeTrigger(text: "、comp", selection: NSRange(location: 5, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 0, length: 5), trigger: "、", query: "comp", scoped: "cmd"),
+  "Whole-prompt Chinese command query must scope to commands + shortcuts"
+)
+precondition(
+  ChatMentionPanel.activeTrigger(text: "请帮我 、rev 一下", selection: NSRange(location: 8, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 4, length: 4), trigger: "、", query: "rev", scoped: "shortcut"),
+  "Inline Chinese ideographic comma after whitespace must scope to prompt shortcuts only"
+)
+precondition(
+  ChatMentionPanel.activeTrigger(text: "、 world", selection: NSRange(location: 1, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 0, length: 1), trigger: "、", query: "", scoped: "shortcut"),
+  "Leading Chinese ideographic comma with trailing text must scope to shortcuts only"
+)
+precondition(
+  ChatMentionPanel.activeTrigger(text: "请帮我 ￥auth", selection: NSRange(location: 9, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 4, length: 5), trigger: "￥", query: "auth", scoped: "skill"),
+  "Fullwidth yen sign must open skills"
+)
+precondition(
+  ChatMentionPanel.activeTrigger(text: "请帮我 ¥auth", selection: NSRange(location: 9, length: 0))
+    == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 4, length: 5), trigger: "¥", query: "auth", scoped: "skill"),
+  "Yen sign must open skills"
+)
 
 // Non-triggering boundaries: URLs, paths, punctuation-adjacent, CJK-adjacent, whitespace-terminated, non-empty selection.
 for (text, location) in [
@@ -91,6 +122,11 @@ for (text, location) in [
   ("src/app", 7),
   ("foo/bar", 7),
   ("打开/关闭", 5),
+  ("苹果、香蕉", 3),
+  ("苹果、香蕉", 5),
+  ("价格￥100", 6),
+  ("100¥", 4),
+  ("、a、b", 4),
   ("2026/12/14", 10),
   ("foo,/rev", 8),
   ("(/rev", 5),
@@ -172,7 +208,14 @@ let fileItem = ChatMentionItem(
   subtitle: "src",
   insertText: "@src/app.ts"
 )
-let catalog = [compactCommand, reviewShortcut, askShortcut, checkShortcut, roleItem, fileItem]
+let skillItem = ChatMentionItem(
+  path: "/skills/auth/SKILL.md",
+  name: "auth-review",
+  kind: "skill",
+  subtitle: "Review authentication",
+  insertText: "$auth-review"
+)
+let catalog = [compactCommand, reviewShortcut, askShortcut, checkShortcut, roleItem, fileItem, skillItem]
 
 let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
 let host = UIViewController()
@@ -436,13 +479,47 @@ precondition(input.text == "before /shortcut:review after", "Fallback token mid-
 precondition(input.referenceTokens == ["/shortcut:review"], "Fallback shortcut must insert a reference chip")
 precondition(input.selectedRange == NSRange(location: 24, length: 0))
 
-// 3j. Whole-prompt slash command still inserts `/compact ` cleanly.
+// 3j. Whole-prompt slash command (both `/` and `、`) inserts `/compact ` cleanly.
 input.text = "/comp"
 input.selectedRange = NSRange(location: 5, length: 0)
 syncPanel()
 panel.choose(compactCommand)
 precondition(input.text == "/compact ", "Slash command insertion mismatch: \(input.text.debugDescription)")
 precondition(input.referenceTokens == ["/compact"])
+
+input.text = "、comp"
+input.selectedRange = NSRange(location: 5, length: 0)
+syncPanel()
+precondition(panel.showing && panel.rows(for: .root).map(\.path) == ["compact"])
+panel.choose(compactCommand)
+precondition(input.text == "/compact ", "Chinese ideographic comma command insertion mismatch: \(input.text.debugDescription)")
+
+// 3j2. Inline Chinese `、` triggers prompt shortcuts (never commands) and replaces cleanly mid-text.
+shortcutBodies["shortcut-review"] = makeShortcut(id: "shortcut-review", slug: "review", prompt: "Review the diff")
+input.text = "请帮我 、compact"
+input.selectedRange = NSRange(location: (input.text as NSString).length, length: 0)
+syncPanel()
+precondition(!panel.showing, "Inline Chinese ideographic comma must not offer agent commands")
+
+input.text = "请帮我 、rev 一下"
+input.selectedRange = NSRange(location: 8, length: 0)
+syncPanel()
+precondition(panel.showing && panel.rows(for: .root).map(\.path) == ["shortcut-review"])
+panel.choose(reviewShortcut)
+waitUntil { input.text == "请帮我 Review the diff 一下" }
+precondition(input.text == "请帮我 Review the diff 一下", "Inline Chinese shortcut replacement mismatch: \(input.text.debugDescription)")
+precondition(input.selectedRange == NSRange(location: 20, length: 0))
+
+// 3j3. Chinese skill triggers (`￥` / `¥`) open skills and commit `$skill`.
+for trigger in ["￥", "¥"] {
+  input.text = "请用 \(trigger)auth 检查"
+  input.selectedRange = NSRange(location: 8, length: 0)
+  syncPanel()
+  precondition(panel.showing && panel.rows(for: .root).map(\.path) == ["/skills/auth/SKILL.md"])
+  panel.choose(skillItem)
+  precondition(input.text == "请用 $auth-review 检查", "Skill alias \(trigger) insertion mismatch: \(input.text.debugDescription)")
+  precondition(input.selectedRange == NSRange(location: 16, length: 0))
+}
 
 // 3k. Async shortcut load is ignored if caret moves before it resolves.
 var resumeSlowLoad: (() -> Void)?

@@ -78,7 +78,7 @@ object Mentions {
     /** The trigger the caret is in: where it starts, the query after it, and its scope. */
     data class Trigger(val start: Int, val end: Int, val query: String, val scoped: String?)
 
-    private val token = Regex("(?:^|\\s)([@$][^\\s@$]*)$|^(/[^\\s/]*)$")
+    private val token = Regex("(?:^|\\s)(?:([@$￥¥][^\\s@$￥¥]*)|([/、][^\\s/、]*))$")
 
     fun trigger(value: TextFieldValue): Trigger? {
         val selection = value.selection
@@ -88,14 +88,22 @@ object Mentions {
         if (caret <= 0 || caret > value.text.length) return null
         val match = token.find(value.text.substring(0, caret)) ?: return null
         val group = match.groups[1] ?: match.groups[2] ?: return null
+        val triggerChar = group.value.first()
+        if (triggerChar == '/') {
+            val tail = value.text.substring(caret).takeWhile { !it.isWhitespace() }
+            if ('/' in tail) return null
+        }
         var query = group.value.drop(1)
-        var scoped: String? = when (group.value.first()) {
-            '$' -> "skill"
-            '/' -> "cmd"
+        var scoped: String? = when (triggerChar) {
+            '$', '￥', '¥' -> "skill"
+            '/', '、' -> {
+                val wholePrompt = group.range.first == 0 && caret == value.text.length
+                if (wholePrompt) "cmd" else "shortcut"
+            }
             else -> null
         }
         val colon = query.indexOf(':')
-        if (scoped == null && colon > 0 && query.substring(0, colon) in categories) {
+        if (scoped == null && colon > 0 && query.substring(0, colon) in shownCategories) {
             scoped = query.substring(0, colon)
             query = query.substring(colon + 1)
         }
@@ -137,10 +145,13 @@ object Mentions {
     fun insert(value: TextFieldValue, trigger: Trigger, item: MentionCandidate): TextFieldValue =
         insertText(value, trigger, token(item))
 
-    /** Replaces the trigger with [text] and a trailing space, caret after it. */
+    /** Replaces the trigger with [text] and a single separating space without doubling a following space, caret after it. */
     fun insertText(value: TextFieldValue, trigger: Trigger, text: String): TextFieldValue {
-        val written = "$text "
-        val next = value.text.replaceRange(trigger.start, trigger.end, written)
+        val endsWithSpace = text.endsWith(' ')
+        val nextIsSpace = trigger.end < value.text.length && value.text[trigger.end] == ' '
+        val replaceEnd = if (nextIsSpace) trigger.end + 1 else trigger.end
+        val written = if (endsWithSpace) text else "$text "
+        val next = value.text.replaceRange(trigger.start, replaceEnd, written)
         return TextFieldValue(next, TextRange(trigger.start + written.length))
     }
 
@@ -392,8 +403,10 @@ fun MentionDock(
     val loads = androidx.compose.runtime.rememberCoroutineScope()
     val latest by androidx.compose.runtime.rememberUpdatedState(field)
     val trigger = if (active) Mentions.trigger(field) else null
-    // Leaving the trigger (sent, deleted, caret moved) starts the next one at the categories.
-    LaunchedEffect(trigger == null) { if (trigger == null) state.stack = listOf(MentionLevel.Root) }
+    // Leaving the trigger or switching scope (e.g. `@` category → inline `/`) returns to root.
+    LaunchedEffect(trigger == null, trigger?.scoped) {
+        if (trigger == null || trigger.scoped != null) state.stack = listOf(MentionLevel.Root)
+    }
     val show = trigger != null &&
         (state.stack.size > 1 || Mentions.rows(MentionLevel.Root, state.catalogs, trigger).isNotEmpty())
     AnimatedVisibility(
@@ -421,7 +434,7 @@ fun MentionDock(
                     val before = field
                     loads.launch {
                         val body = try { loadShortcut(item.path) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
-                        if (latest.text != before.text) return@launch
+                        if (latest.text != before.text || latest.selection != before.selection) return@launch
                         if (body == null) {
                             val next = Mentions.insert(before, current, item)
                             if (next.text.length <= 32000) onFieldChange(next)

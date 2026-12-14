@@ -96,7 +96,7 @@ final class MentionPickerView: UIView, UICollectionViewDataSource, UICollectionV
 
   func configure(category: String, items: [ChatMentionItem], query: String, notice text: String) {
     self.category = category
-    self.items = items.filter { $0.category == category }
+    self.items = items.filter { $0.mentionCategory?.rawValue == category }
     self.query = query
     notice.setTitle(text, for: .normal)
     notice.isHidden = text.isEmpty

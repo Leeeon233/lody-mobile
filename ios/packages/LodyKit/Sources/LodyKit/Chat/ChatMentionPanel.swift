@@ -159,36 +159,42 @@ final class ChatMentionPanel: UIView {
     }
   }
 
+  struct ActiveTrigger: Equatable {
+    let range: NSRange
+    let trigger: String
+    let query: String
+    let scoped: String?
+  }
+
   // NSString ranges match UITextView selections, including emoji before the trigger.
   static func activeRange(text: String, selection: NSRange) -> NSRange? {
-    let text = text as NSString
-    guard selection.length == 0, selection.location > 0, selection.location <= text.length else { return nil }
-    let prefix = text.substring(to: selection.location)
-    guard let token = prefix.range(of: "(?:^|\\s)[@$][^\\s@$]*$|^/[^\\s/]*$", options: .regularExpression),
+    let ns = text as NSString
+    guard selection.length == 0, selection.location > 0, selection.location <= ns.length else { return nil }
+    let prefix = ns.substring(to: selection.location)
+    guard let token = prefix.range(of: "(?:^|\\s)(?:[@$][^\\s@$]*|/[^\\s/]*)$", options: .regularExpression),
           let at = prefix[token].firstIndex(where: { "@$/".contains($0) }) else { return nil }
+    if prefix[at] == "/" {
+      let suffix = ns.substring(from: selection.location)
+      let tail = suffix.prefix(while: { !$0.isWhitespace })
+      if tail.contains("/") { return nil }
+    }
     return NSRange(at..<prefix.endIndex, in: prefix)
   }
 
-  func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
-    guard !applyingEdit else { return }
-    self.input = input
-    catalog = items
-    range = Self.activeRange(text: input.text ?? "", selection: input.selectedRange)
-    let correction: UITextAutocorrectionType = range != nil && enabled ? .no : .default
-    if input.autocorrectionType != correction {
-      input.autocorrectionType = correction
-      input.reloadInputViews()
-    }
-    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
-          enabled, let range, dismissedText != input.text else {
-      reset(animated: true)
-      return
-    }
-    query = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location + 1, length: range.length - 1))
-    let trigger = ((input.text ?? "") as NSString).substring(with: NSRange(location: range.location, length: 1))
-    scoped = nil
+  /// Resolves the active trigger token and its category scope at `selection`:
+  /// `/` owning the whole prompt offers prompt shortcuts and agent commands (`"cmd"`),
+  /// while an inline `/` (after preceding text or with trailing text) offers only prompt shortcuts (`"shortcut"`).
+  static func activeTrigger(text: String, selection: NSRange) -> ActiveTrigger? {
+    guard let range = activeRange(text: text, selection: selection) else { return nil }
+    let ns = text as NSString
+    let trigger = ns.substring(with: NSRange(location: range.location, length: 1))
+    var query = ns.substring(with: NSRange(location: range.location + 1, length: range.length - 1))
+    var scoped: String?
     if trigger == "$" { scoped = "skill" }
-    if trigger == "/" { scoped = "cmd" }
+    if trigger == "/" {
+      let wholePrompt = range.location == 0 && NSMaxRange(range) == ns.length
+      scoped = wholePrompt ? "cmd" : "shortcut"
+    }
     if trigger == "@", let colon = query.firstIndex(of: ":") {
       let namespace = String(query[..<colon])
       if ChatMentionItem.categories.contains(namespace) {
@@ -196,8 +202,31 @@ final class ChatMentionPanel: UIView {
         query = String(query[query.index(after: colon)...])
       }
     }
+    return ActiveTrigger(range: range, trigger: trigger, query: query, scoped: scoped)
+  }
+
+  func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
+    guard !applyingEdit else { return }
+    self.input = input
+    catalog = items
+    let previousScoped = scoped
+    let text = input.text ?? ""
+    let active = enabled ? Self.activeTrigger(text: text, selection: input.selectedRange) : nil
+    range = active?.range
+    query = active?.query ?? ""
+    scoped = active?.scoped
+    if previousScoped != scoped && navigation.viewControllers.count > 1 {
+      navigation.popToRootViewController(animated: false)
+    }
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
-    if navigation.viewControllers.count <= 1 && rows(for: .root).isEmpty {
+    let hasRows = active != nil && (navigation.viewControllers.count > 1 || !rows(for: .root).isEmpty)
+    let correction: UITextAutocorrectionType = hasRows ? .no : .default
+    if input.autocorrectionType != correction {
+      input.autocorrectionType = correction
+      input.reloadInputViews()
+    }
+    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
+          hasRows, dismissedText != text else {
       reset(animated: true)
       return
     }
@@ -265,15 +294,21 @@ final class ChatMentionPanel: UIView {
   private func insertShortcut(_ item: ChatMentionItem) {
     guard let input, let range, let load = loadShortcut else { return insert(item) }
     let before = input.text ?? ""
+    let beforeSelection = input.selectedRange
     UISelectionFeedbackGenerator().selectionChanged()
     shortcutLoad?.cancel()
     shortcutLoad = Task { @MainActor [weak self] in
       let body = try? await load(item.path)
-      guard let self, !Task.isCancelled, input.text == before else { return }
+      guard let self, !Task.isCancelled, input.text == before, input.selectedRange == beforeSelection else { return }
       guard let body, let composer = input as? ChatComposerInput else { return self.insert(item, into: input, range: range) }
       let segments = ChatShortcutInsertion.segments(prompt: body.prompt, mentions: body.mentions) { self.roleLabel($0) }
-      let length = segments.reduce(0) { $0 + ($1.text as NSString).length }
-      guard NSMaxRange(range) <= (before as NSString).length, (before as NSString).length - range.length + length <= 32000 else { return }
+      let current = before as NSString
+      let endsWithSpace = segments.last.map { !$0.reference && $0.text.hasSuffix(" ") } ?? false
+      let nextIsSpace = NSMaxRange(range) < current.length
+        && current.substring(with: NSRange(location: NSMaxRange(range), length: 1)) == " "
+      let replacedLength = range.length + (nextIsSpace ? 1 : 0)
+      let insertedLength = segments.reduce(0) { $0 + ($1.text as NSString).length } + (endsWithSpace ? 0 : 1)
+      guard NSMaxRange(range) <= current.length, current.length - replacedLength + insertedLength <= 32000 else { return }
       UIImpactFeedbackGenerator(style: .light).impactOccurred()
       self.applyingEdit = true
       composer.insertSegments(segments, replacing: range)
@@ -352,23 +387,35 @@ final class ChatMentionPanel: UIView {
   }
 
   private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange) {
-    let text = (item.insertText ?? ("@" + item.path)) + " "
-    let currentLength = ((input.text ?? "") as NSString).length
-    guard NSMaxRange(range) <= currentLength, currentLength - range.length + (text as NSString).length <= 32000 else { return }
+    let token = item.insertText ?? ("@" + item.path)
+    let text = token + " "
+    let current = (input.text ?? "") as NSString
+    let nextIsSpace = NSMaxRange(range) < current.length
+      && current.substring(with: NSRange(location: NSMaxRange(range), length: 1)) == " "
+    let replacedLength = range.length + (nextIsSpace ? 1 : 0)
+    guard NSMaxRange(range) <= current.length, current.length - replacedLength + (text as NSString).length <= 32000 else { return }
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
     applyingEdit = true
     if let composer = input as? ChatComposerInput {
       // An Agent Role reads as its emoji and name; it still sends `@role:<id>` (web).
-      let label = item.kind == "role" ? ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text : item.kind == "session" ? "@" + item.name : nil
-      composer.insertReference(String(text.dropLast()), label: label, replacing: range)
+      let label: String?
+      if item.kind == "role" {
+        label = ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text
+      } else if item.kind == "session" {
+        label = "@" + item.name
+      } else {
+        label = nil
+      }
+      composer.insertReference(token, label: label, replacing: range)
       applyingEdit = false
       onChange?()
       return
     }
-    input.selectedRange = range
+    let replacement = NSRange(location: range.location, length: replacedLength)
+    input.selectedRange = replacement
     input.insertText(text)
     applyingEdit = false
-    input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (text as NSString).length - 1))
+    input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (token as NSString).length))
     input.typingAttributes[.foregroundColor] = UIColor.label
     onChange?()
   }

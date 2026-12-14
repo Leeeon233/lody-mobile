@@ -365,9 +365,14 @@ final class ChatComposerInput: TextView {
   }
 
   /// Inserts text and reference chips over `range` (a prompt shortcut's body, with its references
-  /// as chips), then a space.
+  /// as chips), followed by a single separating space without doubling an existing following space.
   func insertSegments(_ segments: [ChatComposerSegment], replacing range: NSRange) {
-    selectedRange = range
+    let current = (text ?? "") as NSString
+    let endsWithSpace = segments.last.map { !$0.reference && $0.text.hasSuffix(" ") } ?? false
+    let nextIsSpace = NSMaxRange(range) < current.length
+      && current.substring(with: NSRange(location: NSMaxRange(range), length: 1)) == " "
+    let replacement = nextIsSpace ? NSRange(location: range.location, length: range.length + 1) : range
+    selectedRange = replacement
     for segment in segments where segment.reference {
       if let token = segment.token, token != segment.text { labelledReferences[segment.text] = token }
     }
@@ -388,7 +393,7 @@ final class ChatComposerInput: TextView {
           if !line.isEmpty { nodes.append(createTextNode(text: line)) }
         }
       }
-      nodes.append(createTextNode(text: " "))
+      if !endsWithSpace { nodes.append(createTextNode(text: " ")) }
       _ = try selection.insertNodes(nodes: nodes, selectStart: false)
     }
     delegate?.textViewDidChange?(self)

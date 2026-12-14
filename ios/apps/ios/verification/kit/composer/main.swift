@@ -1055,9 +1055,10 @@ assert(ChatMentionPanel.activeRange(text: "@auth ", selection: NSRange(location:
 assert(ChatMentionPanel.activeRange(text: "@auth", selection: NSRange(location: 1, length: 3)) == nil)
 
 assert(ChatMentionPanel.activeRange(text: "😀 $auth", selection: NSRange(location: 8, length: 0)) == NSRange(location: 3, length: 5))
-assert(ChatMentionPanel.activeRange(text: "/compact", selection: NSRange(location: 8, length: 0)) == NSRange(location: 0, length: 8))
-assert(ChatMentionPanel.activeRange(text: "read /tmp", selection: NSRange(location: 9, length: 0)) == nil)
+assert(ChatMentionPanel.activeTrigger(text: "/compact", selection: NSRange(location: 8, length: 0))?.scoped == "cmd")
+assert(ChatMentionPanel.activeTrigger(text: "read /tmp", selection: NSRange(location: 9, length: 0)) == ChatMentionPanel.ActiveTrigger(range: NSRange(location: 5, length: 4), trigger: "/", query: "tmp", scoped: "shortcut"))
 assert(ChatMentionPanel.activeRange(text: "/tmp/file", selection: NSRange(location: 9, length: 0)) == nil)
+assert(ChatMentionPanel.activeRange(text: "https://example.com/foo", selection: NSRange(location: 23, length: 0)) == nil)
 
 // A cancelled exit must not later hide a reopened picker or clear its layout space.
 let referenceWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))

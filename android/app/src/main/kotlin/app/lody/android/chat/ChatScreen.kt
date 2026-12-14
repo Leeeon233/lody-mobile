@@ -358,8 +358,7 @@ fun ChatScreen(repository: ChatRepository, scope: RuntimeScope, id: String, cont
         Unit
     }
     val send = {
-        // Role labels ("🧪 Reviewer") go out as their tokens (`@role:<id>`), which expand at send.
-        val text = mentions.resolve(prompt.trim())
+        val text = prompt.trim()
         if (canSend && (text.isNotEmpty() || attachments.isNotEmpty())) {
             sendText(text, attachments)
             prompt = ""

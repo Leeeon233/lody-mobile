@@ -289,8 +289,7 @@ fun CreateSessionScreen(snapshot: CatalogSnapshot?, repository: CreationService,
         if (canSend && !attempted && !busy && (prompt.isNotBlank() || attachments.isNotEmpty())) {
             attempted = true; busy = true
             val request = CreateRequest(
-                // Role labels ("🧪 Reviewer") go out as their tokens (`@role:<id>`).
-                sessionId, turnId, target.projectId.takeUnless { target.chat }, chosen.machineId, chosen.id, mentions.resolve(prompt), branch.takeIf { github }, target.worktree, modelId, modeId, effort,
+                sessionId, turnId, target.projectId.takeUnless { target.chat }, chosen.machineId, chosen.id, prompt, branch.takeIf { github }, target.worktree, modelId, modeId, effort,
                 agentRoleId = activeRole?.role?.id,
                 configOptionValues = activeRole?.let { CreateSessionModel.roleChoice(it.target).options }.orEmpty(),
             )

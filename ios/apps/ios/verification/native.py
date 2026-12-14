@@ -73,7 +73,7 @@ checks = {
     'chat-chrome': ['LodyLocalization.swift', 'Chat/ChatOverlay.swift'],
     'model-panel': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Chat/ChatComposerModelPanel.swift'],
     'composer': ['Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'LodyLocalization.swift', 'UIFont+Dynamic.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatRecentPhotosView.swift', 'Chat/ChatAttachmentMenu.swift', 'Chat/ChatCameraCapture.swift', 'Chat/ChatAttachmentOverlayCameraView.swift', 'Chat/ChatCameraPage.swift', 'Chat/ChatComposerSurfaceLayout.swift', 'Chat/ChatComposerLiquidGlassSurfaceLayout.swift', 'Chat/ChatComposerAttachmentStack.swift', 'Chat/ChatComposerGrabber.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerModelPanel.swift', 'Chat/ChatComposerView.swift', 'Chat/ChatReferenceNode.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatThrowCurve.swift', 'LodyTint.swift', 'Toast/LodyToastOverlay.swift', 'Toast/LodyToastPillView.swift', 'Toast/LodySessionBannerView.swift'],
-    'mention-panel': ['Chrome/LodyScrollEdges.swift', 'Chrome/LodyEdgeFade.swift', 'LodyLocalization.swift', 'UIFont+Dynamic.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatAttachmentCamera.swift', 'Chat/ChatAttachmentSheet.swift', 'Chat/ChatRecentPhotosView.swift', 'Chat/ChatAttachmentMenu.swift', 'Chat/ChatCameraCapture.swift', 'Chat/ChatAttachmentOverlayCameraView.swift', 'Chat/ChatCameraPage.swift', 'Chat/ChatComposerSurfaceLayout.swift', 'Chat/ChatComposerLiquidGlassSurfaceLayout.swift', 'Chat/ChatComposerAttachmentStack.swift', 'Chat/ChatComposerGrabber.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerModelPanel.swift', 'Chat/ChatComposerView.swift', 'Chat/ChatReferenceNode.swift', 'Chat/LodyAgentIcon.swift', 'Chat/ChatTranscript.swift', 'Chat/ChatSendHandoff.swift', 'Chat/ChatNumericText.swift', 'Chat/ChatThrowCurve.swift', 'LodyTint.swift', 'Toast/LodyToastOverlay.swift', 'Toast/LodyToastPillView.swift', 'Toast/LodySessionBannerView.swift'],
+    'mention-panel': ['LodyLocalization.swift', 'LodyTint.swift', 'UIFont+Dynamic.swift', 'Chat/ChatAttachments.swift', 'Chat/ChatReferenceNode.swift', 'Chat/ChatShortcutInsertion.swift', 'Chat/ChatMentionPanel.swift', 'Chat/ChatComposerInput.swift'],
     'attachments': ['LodyLocalization.swift', 'Diagnostics/DiagnosticsStore.swift', 'Cloud/SessionAttachments.swift'],
     'inline-diff': ['UIFont+Dynamic.swift', 'Diff/InlineDiffModel.swift', 'Diff/InlineDiffRenderer.swift', 'Diff/DiffDocumentModel.swift', 'Diff/DiffDocumentLayout.swift'],
     'list': [
@@ -119,6 +119,7 @@ for files in checks.values():
     if 'LodyTint.swift' in files and 'Appearance/LodyDesign.swift' not in files:
         files.append('Appearance/LodyDesign.swift')
     if 'Chat/ChatComposerView.swift' in files:
+        files.append('Chat/ChatComposerInput.swift')
         files.append('Chat/ChatActionBar.swift')
         files.append('Chat/ChatComposerFormatBar.swift')
         files.append('Chat/ChatShortcutInsertion.swift')
@@ -172,22 +173,6 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
                 '-o', str(lexical_dir / f'lib{module}.a')], check=True, timeout=600)
         return lexical_dir
 
-    design_dir = Path(output) / 'design-system-ios'
-    def design_system():
-        if design_dir.exists():
-            return design_dir
-        design_dir.mkdir()
-        arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
-        ds_root = root.parent / 'design-system'
-        sources = sorted((ds_root / 'generated/ios/LodyDesignSystem').rglob('*.swift')) + sorted((ds_root / 'runtime/ios').rglob('*.swift'))
-        shim = design_dir / 'BundleModule.swift'
-        shim.write_text('import Foundation\nextension Bundle { static let module = Bundle.main }\n')
-        subprocess.run(['xcrun', 'swiftc', '-swift-version', '6', '-sdk', sdk, '-target', f'{arch}-apple-ios26.0-simulator',
-            '-emit-module', '-emit-library', '-static', '-module-name', 'LodyDesignSystem',
-            '-emit-module-path', str(design_dir / 'LodyDesignSystem.swiftmodule'), str(shim), *map(str, sources),
-            '-o', str(design_dir / 'libLodyDesignSystem.a')], check=True, timeout=240)
-        return design_dir
-
     for name, files in checks.items():
         if name == 'lexical-swift':
             subprocess.run(['xcodebuild', 'test', '-scheme', 'Lexical-Package', '-destination', f'id={args.udid}',
@@ -210,7 +195,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
         simulator = name in ['fold-host', 'message-details', 'simulator-transport', 'share-ingest', 'chat-kit', 'scroll-edges', 'glass-transition', 'model-panel', 'chat-render', 'composer', 'mention-panel', 'attachments', 'inline-diff', 'list', 'list-snapshots', 'ai-usage', 'workspace-settings-pages', 'settings-roles', 'settings-runtime-pages', 'remote-settings', 'session-rows', 'banner', 'chat-title', 'chat-chrome', 'design', 'form', 'chat-subagent', 'chat-files']
         command = ['xcrun', '--sdk', 'iphonesimulator', 'swiftc'] if simulator else ['xcrun', 'swiftc']
         command += ['-swift-version', '6']
-        if name in ['message-details', 'list-snapshots', 'ai-usage', 'workspace-settings-pages', 'settings-roles', 'settings-runtime-pages', 'remote-settings', 'session-rows', 'mention-panel']:
+        if name in ['message-details', 'list-snapshots', 'ai-usage', 'workspace-settings-pages', 'settings-roles', 'settings-runtime-pages', 'remote-settings', 'session-rows']:
             command += ['-D', 'LODY_SHARE_EXTENSION']
         if name == 'simulator-transport':
             subprocess.run(['/bin/bash', str(kit / 'DataChannel/build.sh')], check=True)
@@ -220,7 +205,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             arch = 'arm64' if platform.machine() == 'arm64' else 'x86_64'
             ios = '26.0'
             command += ['-sdk', sdk, '-target', f'{arch}-apple-ios{ios}-simulator']
-        if name in ['composer', 'mention-panel']:
+        if name == 'composer':
             manifest = subprocess.check_output([
                 'node', '-p', 'require.resolve("@rien7/anchored-overlay-kit/package.json")',
             ], cwd=root / 'apps/ios', text=True).strip()
@@ -236,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             command += ['-parse-as-library']
         if name == 'inline-diff':
             command += ['-framework', 'UIKit']
-        if name in ['chat-render', 'composer', 'mention-panel', 'chat-title', 'chat-subagent', 'chat-files']:
+        if name in ['chat-render', 'composer', 'chat-title', 'chat-subagent', 'chat-files']:
             command += ['-framework', 'SwiftUI']
         main = checks_root / name / 'main.swift'
         package_sources = [kit / 'Sources/LodyKit' / file for file in files] + [main]
@@ -257,9 +242,6 @@ with tempfile.TemporaryDirectory(prefix='lody-native-verify-') as output:
             command += ['-I', str(modules), '-L', str(modules), '-lChatKitCore']
             if simulator:
                 command += ['-lChatKit']
-        if any('import LodyDesignSystem' in source.read_text() for source in package_sources):
-            ds = design_system()
-            command += ['-I', str(ds), '-L', str(ds), '-lLodyDesignSystem']
         if any('import Lexical' in source.read_text() for source in package_sources):
             modules = lexical_package()
             command += ['-I', str(modules), '-L', str(modules)] + [f'-l{module}' for module, _ in lexical_modules]

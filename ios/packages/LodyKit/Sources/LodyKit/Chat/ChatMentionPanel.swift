@@ -2,6 +2,57 @@ import ChatKit
 import LodyCore
 import UIKit
 
+/// Closed set of mention categories shown in the panel (prompt shortcuts split out of `cmd`).
+enum ChatMentionCategory: String, CaseIterable, Hashable, Sendable {
+  case file, skill, session, role, issue, pr, shortcut, cmd
+
+  var localizationKey: String {
+    switch self {
+    case .file: "files"
+    case .skill: "skills"
+    case .session: "sessions"
+    case .role: "roles"
+    case .issue: "issues"
+    case .pr: "prs"
+    case .shortcut: "shortcuts"
+    case .cmd: "commands"
+    }
+  }
+
+  var title: String {
+    String(localized: String.LocalizationValue("native.chat.mention." + localizationKey), bundle: .lody)
+  }
+
+  var glyph: String {
+    switch self {
+    case .file: "doc.text"
+    case .skill: "sparkles"
+    case .session: "bubble.left.and.bubble.right"
+    case .role: "person.crop.rectangle"
+    case .issue: "exclamationmark.circle"
+    case .pr: "arrow.triangle.branch"
+    case .shortcut: "bolt"
+    case .cmd: "command"
+    }
+  }
+}
+
+/// Active trigger scope. Separates whole-prompt `/` (shortcuts + agent commands) from
+/// `@cmd:` (agent commands only) and inline `/` (prompt shortcuts only) by type.
+enum ChatMentionScope: Equatable, Hashable, Sendable {
+  case all
+  case slashWholePrompt
+  case category(ChatMentionCategory)
+
+  func includes(_ category: ChatMentionCategory) -> Bool {
+    switch self {
+    case .all: true
+    case .slashWholePrompt: category == .shortcut || category == .cmd
+    case .category(let target): category == target
+    }
+  }
+}
+
 struct ChatMentionItem: Decodable, Equatable {
   let path: String
   let name: String
@@ -13,19 +64,26 @@ struct ChatMentionItem: Decodable, Equatable {
 
   /// Folders browse with the files; prompt shortcuts (the runtime lists them with the agent's
   /// commands, inserting `/shortcut:<slug>`) are their own category, as web's mention menu.
-  var category: String {
-    if kind == "directory" { return "file" }
-    if kind == "cmd", (insertText ?? "").hasPrefix("/shortcut:") { return "shortcut" }
-    return kind
+  var mentionCategory: ChatMentionCategory? {
+    if kind == "directory" { return .file }
+    if kind == "cmd", (insertText ?? "").hasPrefix("/shortcut:") { return .shortcut }
+    return ChatMentionCategory(rawValue: kind)
   }
-  /// Whether a trigger's scope includes this item: `/` offers shortcuts and commands (web).
-  func inScope(_ scoped: String?) -> Bool {
-    guard let scoped else { return true }
-    return category == scoped || (scoped == "cmd" && category == "shortcut")
+
+  /// Chip segment inserted when this item is committed directly.
+  var chipSegment: ChatComposerSegment {
+    let token = insertText ?? ("@" + path)
+    if kind == "role" {
+      return ChatComposerSegment(text: ChatRoleLabel(emoji: emoji, name: name).text, token: token, reference: true)
+    }
+    if kind == "session" {
+      return ChatComposerSegment(text: "@" + name, token: token, reference: true)
+    }
+    return ChatComposerSegment(text: token, reference: true)
   }
-  static let categories = ["file", "skill", "session", "role", "issue", "pr", "shortcut", "cmd"]
-  static let labels = ["file": "files", "skill": "skills", "session": "sessions", "role": "roles", "issue": "issues", "pr": "prs", "shortcut": "shortcuts", "cmd": "commands"]
-  static let glyphs = ["file": "doc.text", "directory": "folder", "skill": "sparkles", "session": "bubble.left.and.bubble.right", "role": "person.crop.rectangle", "issue": "exclamationmark.circle", "pr": "arrow.triangle.branch", "shortcut": "bolt", "cmd": "command"]
+
+  static let categories = ChatMentionCategory.allCases.map(\.rawValue)
+  static let labels = Dictionary(uniqueKeysWithValues: ChatMentionCategory.allCases.map { ($0.rawValue, $0.localizationKey) })
 
   /// An emoji as a list image (drawn in its own colours, never tinted).
   static func emojiImage(_ emoji: String, size: CGFloat) -> UIImage {
@@ -42,6 +100,12 @@ struct ChatMentionItem: Decodable, Equatable {
     query.isEmpty || (name + " " + path + " " + subtitle).localizedStandardContains(query)
   }
 
+  private var glyphName: String {
+    if kind == "category" { return ChatMentionCategory(rawValue: path)?.glyph ?? "folder" }
+    if kind == "directory" { return "folder" }
+    return mentionCategory?.glyph ?? "doc.text"
+  }
+
   var content: UIListContentConfiguration {
     var content = UIListContentConfiguration.subtitleCell()
     content.text = name
@@ -50,10 +114,9 @@ struct ChatMentionItem: Decodable, Equatable {
     content.secondaryTextProperties.font = .dynamic(of: 13)
     content.secondaryTextProperties.color = .secondaryLabel
     content.secondaryTextProperties.numberOfLines = 1
-    let glyph = Self.glyphs[kind == "category" ? path : (category == "shortcut" ? "shortcut" : kind)] ?? "doc.text"
-    content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
+    content.image = UIImage(systemName: glyphName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))
     if kind == "role" {
-      content.image = Self.emojiImage(emoji?.isEmpty == false ? emoji! : "🪼", size: 20)
+      content.image = Self.emojiImage(ChatRoleLabel(emoji: emoji, name: name).emoji, size: 20)
     }
     content.imageProperties.tintColor = .secondaryLabel
     content.imageProperties.maximumSize = CGSize(width: 20, height: 20)
@@ -66,7 +129,7 @@ struct ChatMentionItem: Decodable, Equatable {
 /// One level of the mention panel: the categories (or typed matches), one category, or a folder.
 enum ChatMentionLevel: Hashable {
   case root
-  case category(String)
+  case category(ChatMentionCategory)
   case directory(String)
 }
 
@@ -79,12 +142,10 @@ final class ChatMentionPanel: UIView {
   private let navigation = UINavigationController()
   private let root: ChatMentionLevelController
   private var catalog: [ChatMentionItem] = []
-  private(set) var query = ""
-  private(set) var scoped: String?
+  private(set) var activeTrigger: ActiveTrigger?
+  var query: String { activeTrigger?.query ?? "" }
   private var applyingEdit = false
-  private var range: NSRange?
   private var dismissedText: String?
-  private var browserDraft: (text: String, range: NSRange)?
   private weak var input: UITextView?
   private(set) var showing = false
   var onChange: (() -> Void)?
@@ -161,73 +222,67 @@ final class ChatMentionPanel: UIView {
 
   struct ActiveTrigger: Equatable {
     let range: NSRange
-    let trigger: String
     let query: String
-    let scoped: String?
+    let scope: ChatMentionScope
   }
 
-  // NSString ranges match UITextView selections, including emoji before the trigger.
-  static func activeRange(text: String, selection: NSRange) -> NSRange? {
+  /// Resolves the active trigger at a collapsed UTF-16 `selection`:
+  /// - `@` (and `@<ns>:`), `$` / `￥` / `¥` (skills), and `/` / `、` require text start or preceding whitespace.
+  /// - `/` or `、` owning the whole prompt (`range == 0..<length`) scopes to `.slashWholePrompt` (shortcuts + commands);
+  ///   with any surrounding text it scopes to `.category(.shortcut)`.
+  /// - For `/`, any `/` in the contiguous non-whitespace suffix suppresses triggering (POSIX paths like `/tmp/file`).
+  static func activeTrigger(text: String, selection: NSRange) -> ActiveTrigger? {
     let ns = text as NSString
     guard selection.length == 0, selection.location > 0, selection.location <= ns.length else { return nil }
     let prefix = ns.substring(to: selection.location)
     guard let token = prefix.range(of: "(?:^|\\s)(?:[@$￥¥][^\\s@$￥¥]*|[/、][^\\s/、]*)$", options: .regularExpression),
           let at = prefix[token].firstIndex(where: { "@$￥¥/、".contains($0) }) else { return nil }
-    if prefix[at] == "/" {
-      let suffix = ns.substring(from: selection.location)
-      let tail = suffix.prefix(while: { !$0.isWhitespace })
+    let triggerChar = prefix[at]
+    if triggerChar == "/" {
+      let tail = ns.substring(from: selection.location).prefix(while: { !$0.isWhitespace })
       if tail.contains("/") { return nil }
     }
-    return NSRange(at..<prefix.endIndex, in: prefix)
-  }
-
-  /// Resolves the active trigger token and its category scope at `selection`:
-  /// `/` or `、` owning the whole prompt offers prompt shortcuts and agent commands (`"cmd"`),
-  /// while an inline `/` or `、` (after preceding text or with trailing text) offers only prompt shortcuts (`"shortcut"`).
-  /// `$`, `￥`, and `¥` open skills (`"skill"`).
-  static func activeTrigger(text: String, selection: NSRange) -> ActiveTrigger? {
-    guard let range = activeRange(text: text, selection: selection) else { return nil }
-    let ns = text as NSString
-    let trigger = ns.substring(with: NSRange(location: range.location, length: 1))
-    var query = ns.substring(with: NSRange(location: range.location + 1, length: range.length - 1))
-    var scoped: String?
-    if ["$", "￥", "¥"].contains(trigger) { scoped = "skill" }
-    if trigger == "/" || trigger == "、" {
+    let range = NSRange(at..<prefix.endIndex, in: prefix)
+    var query = String(prefix[prefix.index(after: at)...])
+    let scope: ChatMentionScope
+    switch triggerChar {
+    case "$", "￥", "¥":
+      scope = .category(.skill)
+    case "/", "、":
       let wholePrompt = range.location == 0 && NSMaxRange(range) == ns.length
-      scoped = wholePrompt ? "cmd" : "shortcut"
-    }
-    if trigger == "@", let colon = query.firstIndex(of: ":") {
-      let namespace = String(query[..<colon])
-      if ChatMentionItem.categories.contains(namespace) {
-        scoped = namespace
+      scope = wholePrompt ? .slashWholePrompt : .category(.shortcut)
+    default:
+      if let colon = query.firstIndex(of: ":"), let category = ChatMentionCategory(rawValue: String(query[..<colon])) {
+        scope = .category(category)
         query = String(query[query.index(after: colon)...])
+      } else {
+        scope = .all
       }
     }
-    return ActiveTrigger(range: range, trigger: trigger, query: query, scoped: scoped)
+    return ActiveTrigger(range: range, query: query, scope: scope)
   }
 
   func update(input: UITextView, items: [ChatMentionItem], enabled: Bool = true) {
     guard !applyingEdit else { return }
     self.input = input
     catalog = items
-    let previousScoped = scoped
+    let previous = activeTrigger
     let text = input.text ?? ""
     let active = enabled ? Self.activeTrigger(text: text, selection: input.selectedRange) : nil
-    range = active?.range
-    query = active?.query ?? ""
-    scoped = active?.scoped
-    if previousScoped != scoped && navigation.viewControllers.count > 1 {
+    activeTrigger = active
+    if previous != active { shortcutLoad?.cancel() }
+    if (previous?.scope != active?.scope || previous?.range.location != active?.range.location) && navigation.viewControllers.count > 1 {
       navigation.popToRootViewController(animated: false)
     }
     // At the root nothing to offer closes the panel; a pushed level shows its own empty state.
     let hasRows = active != nil && (navigation.viewControllers.count > 1 || !rows(for: .root).isEmpty)
+    // Disable autocorrection only when the panel actually offers rows, so plain prose is undisturbed.
     let correction: UITextAutocorrectionType = hasRows ? .no : .default
     if input.autocorrectionType != correction {
       input.autocorrectionType = correction
       input.reloadInputViews()
     }
-    guard input.isFirstResponder, input.markedTextRange == nil, browserDraft == nil,
-          hasRows, dismissedText != text else {
+    guard input.isFirstResponder, input.markedTextRange == nil, hasRows, dismissedText != text else {
       reset(animated: true)
       return
     }
@@ -237,48 +292,49 @@ final class ChatMentionPanel: UIView {
     setShowing(true)
   }
 
-  /// The rows one level shows for the current query.
+  /// The rows one level shows for the current trigger.
   func rows(for level: ChatMentionLevel) -> [ChatMentionItem] {
     let items = catalog.filter { $0.kind != "category" }
+    let query = self.query
+    let scope = activeTrigger?.scope ?? .all
     switch level {
     case .root:
-      guard query.isEmpty && scoped == nil else {
-        let matches = items.filter { $0.inScope(scoped) && $0.matches(query) }
-        // `/` leads with prompt shortcuts, then the agent's commands (web's category order).
-        guard scoped == "cmd" else { return matches }
-        return matches.filter { $0.category == "shortcut" } + matches.filter { $0.category != "shortcut" }
+      guard query.isEmpty && scope == .all else {
+        let matches = items.filter { item in
+          guard let category = item.mentionCategory else { return false }
+          return scope.includes(category) && item.matches(query)
+        }
+        // Whole-prompt `/` leads with prompt shortcuts, then the agent's commands (web's category order).
+        guard scope == .slashWholePrompt else { return matches }
+        return matches.filter { $0.mentionCategory == .shortcut } + matches.filter { $0.mentionCategory != .shortcut }
       }
       let provided = catalog.filter { $0.kind == "category" }
       if !provided.isEmpty { return provided }
-      return ChatMentionItem.categories.filter { category in
-        category == "file" || category == "skill" || items.contains { $0.category == category }
+      return ChatMentionCategory.allCases.filter { category in
+        category == .file || category == .skill || items.contains { $0.mentionCategory == category }
       }.map { category in
-        ChatMentionItem(path: category, name: Self.title(category), kind: "category", subtitle: "")
+        ChatMentionItem(path: category.rawValue, name: category.title, kind: "category", subtitle: "")
       }
     case .category(let category):
-      let scopedItems = items.filter { $0.category == category }
-      if category == "file" && query.isEmpty { return scopedItems.filter { Self.parent($0.path).isEmpty } }
+      let scopedItems = items.filter { $0.mentionCategory == category }
+      if category == .file && query.isEmpty { return scopedItems.filter { Self.parent($0.path).isEmpty } }
       return scopedItems.filter { $0.matches(query) }
     case .directory(let path):
-      let files = items.filter { $0.category == "file" }
+      let files = items.filter { $0.mentionCategory == .file }
       if query.isEmpty { return files.filter { Self.parent($0.path) == path } }
       return files.filter { $0.path.hasPrefix(path + "/") && $0.matches(query) }
     }
-  }
-
-  static func title(_ category: String) -> String {
-    String(localized: String.LocalizationValue("native.chat.mention." + (ChatMentionItem.labels[category] ?? category)), bundle: .lody)
   }
 
   private static func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
 
   /// A row was chosen: categories and folders open their level; anything else is inserted.
   func choose(_ item: ChatMentionItem) {
-    if item.kind == "category" {
-      push(.category(item.path), title: item.name)
+    if item.kind == "category", let category = ChatMentionCategory(rawValue: item.path) {
+      push(.category(category), title: item.name)
     } else if item.kind == "directory" {
       push(.directory(item.path), title: (item.path as NSString).lastPathComponent)
-    } else if item.category == "shortcut", loadShortcut != nil {
+    } else if item.mentionCategory == .shortcut, loadShortcut != nil {
       insertShortcut(item)
     } else {
       insert(item)
@@ -288,33 +344,28 @@ final class ChatMentionPanel: UIView {
   /// A Role's chip: its emoji and name, as the catalog lists it (web).
   private func roleLabel(_ id: String) -> ChatRoleLabel? {
     guard let role = catalog.first(where: { $0.kind == "role" && ($0.path == id || $0.path.hasPrefix(id + "@")) }) else { return nil }
-    return ChatRoleLabel(emoji: role.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: role.name)
+    return ChatRoleLabel(emoji: role.emoji, name: role.name)
   }
 
-  /// Writes the shortcut's body over the trigger once it is read, if the prompt has not moved on.
+  /// Writes the shortcut's body over the trigger once it is read, if focus and prompt are unchanged.
   private func insertShortcut(_ item: ChatMentionItem) {
-    guard let input, let range, let load = loadShortcut else { return insert(item) }
+    guard let input, let trigger = activeTrigger, let load = loadShortcut else { return insert(item) }
     let before = input.text ?? ""
     let beforeSelection = input.selectedRange
     UISelectionFeedbackGenerator().selectionChanged()
     shortcutLoad?.cancel()
-    shortcutLoad = Task { @MainActor [weak self] in
+    shortcutLoad = Task { @MainActor [weak self, weak input] in
       let body = try? await load(item.path)
-      guard let self, !Task.isCancelled, input.text == before, input.selectedRange == beforeSelection else { return }
-      guard let body, let composer = input as? ChatComposerInput else { return self.insert(item, into: input, range: range) }
-      let segments = ChatShortcutInsertion.segments(prompt: body.prompt, mentions: body.mentions) { self.roleLabel($0) }
-      let current = before as NSString
-      let endsWithSpace = segments.last.map { !$0.reference && $0.text.hasSuffix(" ") } ?? false
-      let nextIsSpace = NSMaxRange(range) < current.length
-        && current.substring(with: NSRange(location: NSMaxRange(range), length: 1)) == " "
-      let replacedLength = range.length + (nextIsSpace ? 1 : 0)
-      let insertedLength = segments.reduce(0) { $0 + ($1.text as NSString).length } + (endsWithSpace ? 0 : 1)
-      guard NSMaxRange(range) <= current.length, current.length - replacedLength + insertedLength <= 32000 else { return }
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      self.applyingEdit = true
-      composer.insertSegments(segments, replacing: range)
-      self.applyingEdit = false
-      self.onChange?()
+      guard let self, let input, !Task.isCancelled,
+            self.window != nil, self.input === input, input.isFirstResponder,
+            self.activeTrigger == trigger, input.text == before, input.selectedRange == beforeSelection else { return }
+      let segments: [ChatComposerSegment]
+      if let body, input is ChatComposerInput {
+        segments = ChatShortcutInsertion.segments(prompt: body.prompt, mentions: body.mentions) { self.roleLabel($0) }
+      } else {
+        segments = [item.chipSegment]
+      }
+      self.commit(segments, into: input, range: trigger.range)
     }
   }
 
@@ -334,8 +385,8 @@ final class ChatMentionPanel: UIView {
   }
 
   private func insert(_ item: ChatMentionItem) {
-    guard let input, let range else { return }
-    insert(item, into: input, range: range)
+    guard let input, let range = activeTrigger?.range else { return }
+    commit([item.chipSegment], into: input, range: range)
   }
 
   private func setShowing(_ value: Bool, animated: Bool = true) {
@@ -356,8 +407,9 @@ final class ChatMentionPanel: UIView {
     }
   }
 
-  /// Hide and return to the categories, so the next trigger starts at the top.
+  /// Hide, cancel any in-flight shortcut read, and return to the categories.
   private func reset(animated: Bool) {
+    shortcutLoad?.cancel()
     setShowing(false, animated: animated)
     if navigation.viewControllers.count > 1 { navigation.popToRootViewController(animated: false) }
   }
@@ -365,7 +417,7 @@ final class ChatMentionPanel: UIView {
   func open(input: UITextView) {
     dismissedText = nil
     input.becomeFirstResponder()
-    if Self.activeRange(text: input.text ?? "", selection: input.selectedRange) == nil {
+    if Self.activeTrigger(text: input.text ?? "", selection: input.selectedRange) == nil {
       let text = (input.text ?? "") as NSString
       let caret = input.selectedRange.location
       var prefix = ""
@@ -376,48 +428,36 @@ final class ChatMentionPanel: UIView {
   }
 
   func finishBrowse(path: String?, selectedItem: ChatMentionItem? = nil) {
-    guard let input, let draft = browserDraft else { return }
-    browserDraft = nil
-    guard input.text == draft.text else { return }
+    guard let input, let range = activeTrigger?.range else { return }
     if let path, let item = selectedItem ?? catalog.first(where: { $0.path == path }), item.path == path {
-      insert(item, into: input, range: draft.range)
+      commit([item.chipSegment], into: input, range: range)
     } else {
       dismissedText = input.text
       onChange?()
     }
   }
 
-  private func insert(_ item: ChatMentionItem, into input: UITextView, range: NSRange) {
-    let token = item.insertText ?? ("@" + item.path)
-    let text = token + " "
-    let current = (input.text ?? "") as NSString
-    let nextIsSpace = NSMaxRange(range) < current.length
-      && current.substring(with: NSRange(location: NSMaxRange(range), length: 1)) == " "
-    let replacedLength = range.length + (nextIsSpace ? 1 : 0)
-    guard NSMaxRange(range) <= current.length, current.length - replacedLength + (text as NSString).length <= 32000 else { return }
-    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    applyingEdit = true
+  private func commit(_ segments: [ChatComposerSegment], into input: UITextView, range: NSRange) {
+    shortcutLoad?.cancel()
     if let composer = input as? ChatComposerInput {
-      // An Agent Role reads as its emoji and name; it still sends `@role:<id>` (web).
-      let label: String?
-      if item.kind == "role" {
-        label = ChatRoleLabel(emoji: item.emoji.flatMap { $0.isEmpty ? nil : $0 } ?? "🪼", name: item.name).text
-      } else if item.kind == "session" {
-        label = "@" + item.name
-      } else {
-        label = nil
-      }
-      composer.insertReference(token, label: label, replacing: range)
+      applyingEdit = true
+      let inserted = composer.insertSegments(segments, replacing: range)
       applyingEdit = false
+      guard inserted else { return }
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
       onChange?()
       return
     }
-    let replacement = NSRange(location: range.location, length: replacedLength)
-    input.selectedRange = replacement
-    input.insertText(text)
+    guard let plan = ChatComposerReplacement.plan(segments: segments, in: input.text ?? "", replacing: range) else { return }
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    applyingEdit = true
+    input.selectedRange = plan.range
+    input.insertText(plan.plainText)
     applyingEdit = false
-    input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: range.location, length: (token as NSString).length))
-    input.typingAttributes[.foregroundColor] = UIColor.label
+    if segments.count == 1, segments[0].reference {
+      input.textStorage.addAttribute(.foregroundColor, value: UIColor.lodyAccent, range: NSRange(location: plan.range.location, length: (segments[0].text as NSString).length))
+      input.typingAttributes[.foregroundColor] = UIColor.label
+    }
     onChange?()
   }
 }
@@ -580,7 +620,7 @@ final class ChatMentionLevelController: UIViewController, UICollectionViewDelega
     if item.kind == "category" {
       content.secondaryText = item.subtitle.isEmpty ? nil : item.subtitle
       content.textProperties.font = .dynamic(of: 16)
-      let glyph = ChatMentionItem.glyphs[item.path] ?? "folder"
+      let glyph = ChatMentionCategory(rawValue: item.path)?.glyph ?? "folder"
       content.image = UIImage(systemName: glyph, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
       content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
     } else {

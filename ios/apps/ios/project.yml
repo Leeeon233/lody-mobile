@@ -154,6 +154,7 @@ targets:
           - Chat/ChatAttachmentSheet.swift
           - Chat/ChatCameraCapture.swift
           - Chat/ChatAttachmentCamera.swift
+          - Chat/ChatComposerInput.swift
           - Chat/ChatComposerView.swift
           - Chat/ChatComposerFormatBar.swift
           - Chat/ChatReferenceNode.swift
